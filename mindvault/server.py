@@ -79,9 +79,12 @@ async def search_notes(
     anything else captured in the vault. The query is matched semantically, so
     phrase it as the idea you are looking for rather than as keywords.
 
+    Each note appears at most once, however many of its sections matched, so a
+    long note cannot crowd the others out of the results.
+
     Args:
         query: What to look for, in natural language.
-        limit: How many notes to return at most.
+        limit: How many distinct notes to return at most.
         min_score: Cosine similarity floor, 0 to 1. Raise it to cut weak matches;
             lower it when a search that should have hit comes back empty.
         tipo: Restrict to one kind of note. Pass "referencia" for conclusions the
@@ -91,8 +94,9 @@ async def search_notes(
             it unset when any source will do.
 
     Returns:
-        The matching notes with their vault paths and similarity scores, or a
-        plain statement that nothing cleared the threshold.
+        The matching notes with their vault paths and similarity scores, each
+        shown through its section closest to the query, or a plain statement
+        that nothing cleared the threshold.
     """
     vault = _ctx(ctx)
     try:

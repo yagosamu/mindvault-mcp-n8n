@@ -46,8 +46,9 @@ class Settings(BaseSettings):
     request_timeout_s: float = 30.0
 
     @property
-    def search_url(self) -> str:
-        return f"{self.qdrant_url.rstrip('/')}/collections/{self.qdrant_collection}/points/search"
+    def search_groups_url(self) -> str:
+        base = f"{self.qdrant_url.rstrip('/')}/collections/{self.qdrant_collection}"
+        return f"{base}/points/search/groups"
 
     @property
     def scroll_url(self) -> str:

@@ -7,13 +7,24 @@ mocked SDK object would only prove we called our own wrapper.
 
 from __future__ import annotations
 
+import json
+import re
+
 import httpx
 import pytest
 import respx
 
 from mindvault import store
 from mindvault.config import Settings, get_settings
-from tests.conftest import EMBED_URL, FAKE_VECTOR, SCROLL_URL, SEARCH_URL, point
+from tests.conftest import (
+    EMBED_URL,
+    FAKE_VECTOR,
+    SCROLL_URL,
+    SEARCH_GROUPS_URL,
+    SEARCH_URL,
+    grouped,
+    point,
+)
 
 # anyio's plugin drives every async test in this module.
 pytestmark = pytest.mark.anyio
@@ -22,6 +33,32 @@ pytestmark = pytest.mark.anyio
 @pytest.fixture
 def settings() -> Settings:
     return get_settings()
+
+
+def qdrant_holding(*points: dict) -> respx.Route:
+    """Answer Qdrant's flat and grouped search from the same stored points.
+
+    A canned reply per endpoint would let the two disagree about what is in the
+    store. Deriving both from one list keeps a test about *which notes come back*
+    honest whichever endpoint the code calls.
+    """
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        floor = body.get("score_threshold", 0.0)
+        hits = sorted((p for p in points if p["score"] >= floor), key=lambda p: -p["score"])
+        if not request.url.path.endswith("/groups"):
+            return httpx.Response(200, json={"result": hits[: body["limit"]]})
+
+        groups: dict[str, list[dict]] = {}
+        for p in hits:
+            best = groups.setdefault(p["payload"][body["group_by"]], [])
+            if len(best) < body["group_size"]:
+                best.append(p)
+        ranked = [{"id": key, "hits": best} for key, best in groups.items()]
+        return httpx.Response(200, json={"result": {"groups": ranked[: body["limit"]]}})
+
+    return respx.post(url__regex=rf"^{re.escape(SEARCH_URL)}(/groups)?$").mock(side_effect=answer)
 
 
 @respx.mock
@@ -63,10 +100,10 @@ async def test_embed_surfaces_upstream_error(settings: Settings) -> None:
 
 @respx.mock
 async def test_search_applies_threshold_and_maps_payload(settings: Settings) -> None:
-    route = respx.post(SEARCH_URL).mock(
+    route = respx.post(SEARCH_GROUPS_URL).mock(
         return_value=httpx.Response(
             200,
-            json={"result": [point("02 - Áreas/fin.md", "Finanças", "conciliação", 0.83)]},
+            json=grouped(point("02 - Áreas/fin.md", "Finanças", "conciliação", 0.83)),
         )
     )
     async with httpx.AsyncClient() as client:
@@ -88,8 +125,36 @@ async def test_search_applies_threshold_and_maps_payload(settings: Settings) -> 
 
 
 @respx.mock
+async def test_search_returns_each_note_once_with_its_best_section(settings: Settings) -> None:
+    # Measured on the real vault (2026-10-24): three sections of this one note
+    # outranked every other note, so limit=3 returned it three times.
+    temporal = "03 - Recursos/temporalidade-as-of-em-grafo-e-langfuse.md"
+    outra = "01 - Projetos/sightline-langfuse-decisoes.md"
+    route = qdrant_holding(
+        point(temporal, "Temporalidade", "duas linhas do tempo", 0.754),
+        point(temporal, "Temporalidade", "valid time", 0.648),
+        point(temporal, "Temporalidade", "transaction time", 0.646),
+        point(outra, "Sightline", "decisoes do langfuse", 0.492),
+        point("02 - Áreas/fora.md", "Fora", "abaixo do piso", 0.21),
+    )
+    async with httpx.AsyncClient() as client:
+        notes = await store.search(client, settings, FAKE_VECTOR, limit=3, min_score=0.3)
+
+    # The freed slots go to the next note, not to more of the same one; the
+    # floor still cuts the weak match instead of padding the list up to `limit`.
+    assert [n.path for n in notes] == [temporal, outra]
+    # A note stands for its best-scoring section: that is the passage closest to
+    # the query, and its score is the one that cleared the floor.
+    assert notes[0].text == "duas linhas do tempo"
+    assert notes[0].score == 0.754
+    sent = json.loads(route.calls.last.request.content)
+    assert sent["group_by"] == "path"
+    assert sent["group_size"] == 1
+
+
+@respx.mock
 async def test_search_omits_threshold_when_zero(settings: Settings) -> None:
-    route = respx.post(SEARCH_URL).mock(return_value=httpx.Response(200, json={"result": []}))
+    route = respx.post(SEARCH_GROUPS_URL).mock(return_value=httpx.Response(200, json=grouped()))
     async with httpx.AsyncClient() as client:
         await store.search(client, settings, FAKE_VECTOR, min_score=0.0)
 
@@ -145,7 +210,7 @@ async def test_list_paths_filters_by_folder_and_sorts(settings: Settings) -> Non
 
 @respx.mock
 async def test_qdrant_api_key_header_only_when_set(monkeypatch: pytest.MonkeyPatch) -> None:
-    respx.post(SEARCH_URL).mock(return_value=httpx.Response(200, json={"result": []}))
+    respx.post(SEARCH_GROUPS_URL).mock(return_value=httpx.Response(200, json=grouped()))
     async with httpx.AsyncClient() as client:
         await store.search(client, get_settings(), FAKE_VECTOR)
     assert "api-key" not in respx.calls.last.request.headers
@@ -159,7 +224,7 @@ async def test_qdrant_api_key_header_only_when_set(monkeypatch: pytest.MonkeyPat
 
 @respx.mock
 async def test_search_filters_by_tipo_server_side(settings: Settings) -> None:
-    route = respx.post(SEARCH_URL).mock(return_value=httpx.Response(200, json={"result": []}))
+    route = respx.post(SEARCH_GROUPS_URL).mock(return_value=httpx.Response(200, json=grouped()))
     async with httpx.AsyncClient() as client:
         await store.search(client, settings, FAKE_VECTOR, tipo="referencia")
 
@@ -173,7 +238,7 @@ async def test_search_filters_by_tipo_server_side(settings: Settings) -> None:
 
 @respx.mock
 async def test_search_omits_filter_when_tipo_is_none(settings: Settings) -> None:
-    route = respx.post(SEARCH_URL).mock(return_value=httpx.Response(200, json={"result": []}))
+    route = respx.post(SEARCH_GROUPS_URL).mock(return_value=httpx.Response(200, json=grouped()))
     async with httpx.AsyncClient() as client:
         await store.search(client, settings, FAKE_VECTOR)
 
@@ -184,9 +249,9 @@ async def test_search_omits_filter_when_tipo_is_none(settings: Settings) -> None
 
 @respx.mock
 async def test_note_carries_tipo_from_payload(settings: Settings) -> None:
-    respx.post(SEARCH_URL).mock(
+    respx.post(SEARCH_GROUPS_URL).mock(
         return_value=httpx.Response(
-            200, json={"result": [point("03 - Recursos/x.md", "X", "y", 0.5, tipo="clip")]}
+            200, json=grouped(point("03 - Recursos/x.md", "X", "y", 0.5, tipo="clip"))
         )
     )
     async with httpx.AsyncClient() as client:

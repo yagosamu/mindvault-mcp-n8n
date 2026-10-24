@@ -13,7 +13,7 @@ import respx
 from mcp import Client
 
 from mindvault.server import mcp
-from tests.conftest import EMBED_URL, FAKE_VECTOR, SCROLL_URL, SEARCH_URL, point
+from tests.conftest import EMBED_URL, FAKE_VECTOR, SCROLL_URL, SEARCH_GROUPS_URL, grouped, point
 
 # anyio's plugin drives every async test in this module.
 pytestmark = pytest.mark.anyio
@@ -53,7 +53,7 @@ async def test_exposes_three_tools_and_one_resource_template(client: Client) -> 
 @respx.mock
 async def test_search_notes_returns_hits_with_source(client: Client) -> None:
     _embed_ok()
-    respx.post(SEARCH_URL).mock(return_value=httpx.Response(200, json={"result": [KICKOFF]}))
+    respx.post(SEARCH_GROUPS_URL).mock(return_value=httpx.Response(200, json=grouped(KICKOFF)))
 
     out = text_of(await client.call_tool("search_notes", {"query": "por que self-host?"}))
 
@@ -67,7 +67,7 @@ async def test_search_notes_returns_hits_with_source(client: Client) -> None:
 @respx.mock
 async def test_search_notes_says_so_when_nothing_clears_the_threshold(client: Client) -> None:
     _embed_ok()
-    respx.post(SEARCH_URL).mock(return_value=httpx.Response(200, json={"result": []}))
+    respx.post(SEARCH_GROUPS_URL).mock(return_value=httpx.Response(200, json=grouped()))
 
     out = text_of(
         await client.call_tool("search_notes", {"query": "capital da Mongolia", "min_score": 0.5})
@@ -81,7 +81,7 @@ async def test_search_notes_says_so_when_nothing_clears_the_threshold(client: Cl
 @respx.mock
 async def test_search_notes_passes_caller_overrides_through(client: Client) -> None:
     _embed_ok()
-    route = respx.post(SEARCH_URL).mock(return_value=httpx.Response(200, json={"result": []}))
+    route = respx.post(SEARCH_GROUPS_URL).mock(return_value=httpx.Response(200, json=grouped()))
 
     await client.call_tool("search_notes", {"query": "x", "limit": 2, "min_score": 0.9})
 
@@ -158,7 +158,7 @@ async def test_embedding_failure_surfaces_as_a_tool_error(client: Client) -> Non
 @respx.mock
 async def test_search_notes_passes_tipo_to_qdrant(client: Client) -> None:
     _embed_ok()
-    route = respx.post(SEARCH_URL).mock(return_value=httpx.Response(200, json={"result": []}))
+    route = respx.post(SEARCH_GROUPS_URL).mock(return_value=httpx.Response(200, json=grouped()))
 
     await client.call_tool("search_notes", {"query": "x", "tipo": "referencia"})
 
@@ -171,7 +171,7 @@ async def test_search_notes_passes_tipo_to_qdrant(client: Client) -> None:
 @respx.mock
 async def test_empty_result_names_the_restriction(client: Client) -> None:
     _embed_ok()
-    respx.post(SEARCH_URL).mock(return_value=httpx.Response(200, json={"result": []}))
+    respx.post(SEARCH_GROUPS_URL).mock(return_value=httpx.Response(200, json=grouped()))
 
     out = text_of(await client.call_tool("search_notes", {"query": "x", "tipo": "clip"}))
 
@@ -183,7 +183,7 @@ async def test_empty_result_names_the_restriction(client: Client) -> None:
 @respx.mock
 async def test_hits_show_the_kind_of_note(client: Client) -> None:
     _embed_ok()
-    respx.post(SEARCH_URL).mock(return_value=httpx.Response(200, json={"result": [KICKOFF]}))
+    respx.post(SEARCH_GROUPS_URL).mock(return_value=httpx.Response(200, json=grouped(KICKOFF)))
 
     out = text_of(await client.call_tool("search_notes", {"query": "x"}))
     assert "· referencia" in out

@@ -75,13 +75,28 @@ async def search(
     min_score: float = 0.0,
     tipo: str | None = None,
 ) -> list[Note]:
-    """Nearest notes to `vector`, dropping anything below `min_score`.
+    """Nearest notes to `vector`, each note once, dropping anything below `min_score`.
 
     The threshold is the point of this function. Without it a store always
     returns its `limit` closest rows, however far away they are — so a question
     the vault cannot answer still arrives at the model dressed as evidence.
+
+    The indexer stores one point per `##` section, so the closest points are
+    often several sections of one note, which would fill `limit` with it and hide
+    every other note. Qdrant's groups API collapses them by `path` and keeps
+    searching until it has `limit` distinct notes. Deduplicating here instead
+    would mean guessing how many extra points to fetch, and a well-split note can
+    outnumber any guess.
     """
-    body: dict = {"vector": vector, "limit": limit, "with_payload": True}
+    # group_size=1 keeps each note's best-scoring section: the passage closest to
+    # the query, and the score that let the note clear the floor at all.
+    body: dict = {
+        "vector": vector,
+        "group_by": "path",
+        "group_size": 1,
+        "limit": limit,
+        "with_payload": True,
+    }
     if min_score > 0:
         body["score_threshold"] = min_score
     if tipo:
@@ -90,10 +105,13 @@ async def search(
         # budget on the kinds the caller did not want.
         body["filter"] = {"must": [{"key": "tipo", "match": {"value": tipo}}]}
 
-    response = await client.post(settings.search_url, headers=_qdrant_headers(settings), json=body)
+    response = await client.post(
+        settings.search_groups_url, headers=_qdrant_headers(settings), json=body
+    )
     if response.status_code != 200:
         raise VaultError(f"Qdrant search failed ({response.status_code}): {response.text[:200]}")
-    return [Note.from_point(p) for p in response.json().get("result", [])]
+    groups = response.json().get("result", {}).get("groups", [])
+    return [Note.from_point(g["hits"][0]) for g in groups if g.get("hits")]
 
 
 async def get_by_path(

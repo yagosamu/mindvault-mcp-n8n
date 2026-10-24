@@ -18,6 +18,7 @@ OPENAI_URL = "https://openai.test/v1"
 COLLECTION = "mindvault"
 
 SEARCH_URL = f"{QDRANT_URL}/collections/{COLLECTION}/points/search"
+SEARCH_GROUPS_URL = f"{SEARCH_URL}/groups"
 SCROLL_URL = f"{QDRANT_URL}/collections/{COLLECTION}/points/scroll"
 EMBED_URL = f"{OPENAI_URL}/embeddings"
 
@@ -61,3 +62,8 @@ def point(
     if score is not None:
         p["score"] = score
     return p
+
+
+def grouped(*points: dict) -> dict:
+    """A /points/search/groups reply with one group per point, in the order given."""
+    return {"result": {"groups": [{"id": p["payload"]["path"], "hits": [p]} for p in points]}}
