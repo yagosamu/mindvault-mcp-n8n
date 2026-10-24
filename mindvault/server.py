@@ -157,7 +157,7 @@ async def list_notes(
 
     Args:
         folder: Restrict to one PARA folder, written exactly as above.
-        limit: Maximum number of notes to scan.
+        limit: Maximum number of notes to list.
         tipo: Restrict to one kind of note: "referencia", "clip" or "reuniao".
 
     Returns:

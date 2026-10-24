@@ -8,7 +8,7 @@ contract rather than against a mocked client object.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import httpx
 
@@ -114,25 +114,63 @@ async def search(
     return [Note.from_point(g["hits"][0]) for g in groups if g.get("hits")]
 
 
-async def get_by_path(
-    client: httpx.AsyncClient, settings: Settings, path: str
-) -> Note | None:
-    """Fetch one note by its exact vault path, or None if it is not indexed."""
-    response = await client.post(
-        settings.scroll_url,
-        headers=_qdrant_headers(settings),
-        json={
-            "filter": {"must": [{"key": "path", "match": {"value": path}}]},
-            "limit": 1,
-            "with_payload": True,
-            "with_vector": False,
-        },
-    )
-    if response.status_code != 200:
-        raise VaultError(f"Qdrant scroll failed ({response.status_code}): {response.text[:200]}")
+# Without a limit Qdrant scrolls 10 points at a time (measured on 1.19.1), so
+# every scroll asks for a page and follows next_page_offset to the end.
+_SCROLL_PAGE = 256
 
-    points = response.json().get("result", {}).get("points", [])
-    return Note.from_point(points[0]) if points else None
+
+async def _scroll_all(client: httpx.AsyncClient, settings: Settings, body: dict) -> list[dict]:
+    """Every point matching `body`, across as many scroll pages as it takes."""
+    points: list[dict] = []
+    offset = None
+    while True:
+        page = {**body, "limit": _SCROLL_PAGE, "with_vector": False}
+        if offset is not None:
+            page["offset"] = offset
+        response = await client.post(
+            settings.scroll_url, headers=_qdrant_headers(settings), json=page
+        )
+        if response.status_code != 200:
+            raise VaultError(
+                f"Qdrant scroll failed ({response.status_code}): {response.text[:200]}"
+            )
+        result = response.json().get("result", {})
+        points += result.get("points", [])
+        offset = result.get("next_page_offset")
+        if offset is None:
+            return points
+
+
+def _section_text(point: dict) -> str:
+    """A chunk's text without the heading line the indexer put in front of it.
+
+    The indexer opens each chunk with '# title — section' so a search hit reads
+    on its own. In a whole note that line would repeat once per section, as a
+    heading its author never wrote.
+    """
+    payload = point.get("payload") or {}
+    secao = payload.get("secao", "")
+    prefix = f"# {payload.get('titulo', '')}{f' — {secao}' if secao else ''}\n\n"
+    return payload.get("texto", "").removeprefix(prefix)
+
+
+async def get_by_path(client: httpx.AsyncClient, settings: Settings, path: str) -> Note | None:
+    """Fetch one note by its exact vault path, whole, or None if it is not indexed.
+
+    A long note is one point per `##` section, so the note is every point under
+    its path, put back in `chunk_index` order. Scroll returns points by id, and
+    the ids are hashes, so that order says nothing about where a section sits.
+    """
+    points = await _scroll_all(
+        client,
+        settings,
+        {"filter": {"must": [{"key": "path", "match": {"value": path}}]}, "with_payload": True},
+    )
+    if not points:
+        return None
+    points.sort(key=lambda p: (p.get("payload") or {}).get("chunk_index", 0))
+    text = "\n\n".join(_section_text(p) for p in points)
+    return replace(Note.from_point(points[0]), text=text)
 
 
 async def list_paths(
@@ -142,25 +180,24 @@ async def list_paths(
     limit: int = 100,
     tipo: str | None = None,
 ) -> list[Note]:
-    """Every indexed note, optionally restricted to one PARA folder.
+    """Every indexed note once, optionally restricted to one PARA folder.
 
-    Qdrant has no prefix filter, so the folder is applied here. The vault is
-    small by nature — a few hundred notes — which keeps that honest.
+    A long note is several points, so they are collapsed by `path`. Qdrant has no
+    prefix filter, so the folder is applied here, and only after the whole scan:
+    a scan cut short at `limit` points would drop notes, not just repeat them.
+    The vault is small by nature — a few hundred notes — which keeps that
+    honest, and asking for three payload keys keeps it cheap, since the section
+    text is most of each point.
     """
-    response = await client.post(
-        settings.scroll_url,
-        headers=_qdrant_headers(settings),
-        json={
-            "limit": limit,
-            "with_payload": True,
-            "with_vector": False,
-            **({"filter": {"must": [{"key": "tipo", "match": {"value": tipo}}]}} if tipo else {}),
-        },
-    )
-    if response.status_code != 200:
-        raise VaultError(f"Qdrant scroll failed ({response.status_code}): {response.text[:200]}")
+    body: dict = {"with_payload": ["path", "titulo", "tipo"]}
+    if tipo:
+        body["filter"] = {"must": [{"key": "tipo", "match": {"value": tipo}}]}
 
-    notes = [Note.from_point(p) for p in response.json().get("result", {}).get("points", [])]
+    notes: dict[str, Note] = {}
+    for p in await _scroll_all(client, settings, body):
+        note = Note.from_point(p)
+        notes.setdefault(note.path, note)
+    listed = sorted(notes.values(), key=lambda n: n.path)
     if folder:
-        notes = [n for n in notes if n.folder == folder]
-    return sorted(notes, key=lambda n: n.path)
+        listed = [n for n in listed if n.folder == folder]
+    return listed[:limit]

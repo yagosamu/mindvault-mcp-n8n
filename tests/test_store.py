@@ -22,8 +22,10 @@ from tests.conftest import (
     SCROLL_URL,
     SEARCH_GROUPS_URL,
     SEARCH_URL,
+    chunked,
     grouped,
     point,
+    scroll_holding,
 )
 
 # anyio's plugin drives every async test in this module.
@@ -206,6 +208,77 @@ async def test_list_paths_filters_by_folder_and_sorts(settings: Settings) -> Non
         "02 - Áreas/b.md",
     ]
     assert [n.path for n in areas] == ["02 - Áreas/a.md", "02 - Áreas/b.md"]
+
+
+TEMPORAL = "03 - Recursos/temporalidade-as-of-em-grafo-e-langfuse.md"
+TEMPORAL_SECTIONS = (
+    "# Temporalidade\n\nComo responder 'o que era verdade na data X'.",
+    "## Duas linhas do tempo\n\nValid time e transaction time.",
+    "## Em grafo\n\nArestas com intervalo de validade.\n\nNada se apaga.",
+    "## No Langfuse\n\nO trace guarda quando aconteceu.",
+    "## Relacionado\n\n[[medido-nao-afirmado]]",
+)
+
+
+@respx.mock
+async def test_get_by_path_reassembles_every_chunk_in_order(settings: Settings) -> None:
+    # Measured on the real vault (2026-10-24): this 8-chunk note came back as
+    # one chunk, 795 of its 8754 characters.
+    nota = chunked(TEMPORAL, "Temporalidade", *TEMPORAL_SECTIONS)
+    # Precondition: scroll hands points over in id order, which must not already
+    # be section order, or this test could not tell sorting from luck.
+    by_id = [p["payload"]["chunk_index"] for p in sorted(nota, key=lambda p: p["id"])]
+    assert by_id != sorted(by_id)
+    scroll_holding(*nota, *chunked("01 - Projetos/outra.md", "Outra", "# Outra", "## B\n\nb"))
+
+    async with httpx.AsyncClient() as client:
+        note = await store.get_by_path(client, settings, TEMPORAL)
+
+    # The whole note, as written: every section in place, and none of the
+    # '# title — section' lines the indexer prepends so a lone hit reads well.
+    assert note.text == "\n\n".join(TEMPORAL_SECTIONS)
+    assert note.title == "Temporalidade"
+    assert note.path == TEMPORAL
+
+
+def _vault(notes: int, chunks: int) -> list[dict]:
+    """`notes` notes of `chunks` sections each, spread over two PARA folders."""
+    pts: list[dict] = []
+    for i in range(notes):
+        folder = "02 - Áreas" if i % 3 == 0 else "03 - Recursos"
+        sections = [f"# Nota {i}"] + [f"## S{j}\n\ntexto {j}" for j in range(1, chunks)]
+        tipo = "clip" if i % 2 else "referencia"
+        pts += chunked(f"{folder}/n{i:02}.md", f"Nota {i}", *sections, tipo=tipo)
+    return pts
+
+
+@respx.mock
+async def test_list_paths_lists_each_note_once(settings: Settings) -> None:
+    # Measured on the real vault (2026-10-24): 244 points in 23 notes listed as
+    # 100 lines over 22 paths — sections repeated, and one note never reached.
+    vault = _vault(notes=30, chunks=10)
+    scroll_holding(*vault)
+
+    async with httpx.AsyncClient() as client:
+        notes = await store.list_paths(client, settings)
+
+    assert [n.path for n in notes] == sorted({p["payload"]["path"] for p in vault})
+
+
+@respx.mock
+async def test_list_paths_applies_folder_tipo_and_limit_to_notes(settings: Settings) -> None:
+    vault = _vault(notes=30, chunks=10)
+    scroll_holding(*vault)
+
+    async with httpx.AsyncClient() as client:
+        areas = await store.list_paths(client, settings, folder="02 - Áreas", limit=4)
+        clips = await store.list_paths(client, settings, tipo="clip")
+
+    # `limit` counts notes, after the folder is applied: cutting the scan first
+    # would hand back fewer notes than the folder holds.
+    assert [n.path for n in areas] == [f"02 - Áreas/n{i:02}.md" for i in (0, 3, 6, 9)]
+    assert len(clips) == 15
+    assert {n.tipo for n in clips} == {"clip"}
 
 
 @respx.mock

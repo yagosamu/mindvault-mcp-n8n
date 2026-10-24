@@ -60,7 +60,7 @@ flowchart LR
   A --> E[Editor-in-chief]
   E --> P{PARA classifier}
   P --> V[(Git vault<br/>markdown + Obsidian)]
-  V --> IX[Indexer<br/>chunk-free, 1 note = 1 vector]
+  V --> IX["Indexer<br/>1 vector per ## section<br/>notes up to 1500 chars stay whole"]
   IX --> Q[(Qdrant<br/>1536 · cosine)]
   Q --> M[MCP server]
   M -.->|stdio| H[Claude Code]

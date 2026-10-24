@@ -13,7 +13,16 @@ import respx
 from mcp import Client
 
 from mindvault.server import mcp
-from tests.conftest import EMBED_URL, FAKE_VECTOR, SCROLL_URL, SEARCH_GROUPS_URL, grouped, point
+from tests.conftest import (
+    EMBED_URL,
+    FAKE_VECTOR,
+    SCROLL_URL,
+    SEARCH_GROUPS_URL,
+    chunked,
+    grouped,
+    point,
+    scroll_holding,
+)
 
 # anyio's plugin drives every async test in this module.
 pytestmark = pytest.mark.anyio
@@ -135,6 +144,41 @@ async def test_list_notes_filters_by_para_folder(client: Client) -> None:
 
     assert "02 - Áreas/financas.md" in out
     assert "kickoff" not in out
+
+
+LONGA = chunked(
+    "03 - Recursos/longa.md",
+    "Longa",
+    "# Longa\n\nIntro.",
+    "## Primeira\n\nprimeira secao",
+    "## Segunda\n\nsegunda secao",
+    "## Terceira\n\nterceira secao",
+)
+
+
+@respx.mock
+async def test_get_note_and_resource_return_every_section(client: Client) -> None:
+    scroll_holding(*LONGA)
+
+    tool = text_of(await client.call_tool("get_note", {"path": "03 - Recursos/longa.md"}))
+    resource = (await client.read_resource("note://03 - Recursos/longa.md")).contents[0].text
+
+    for out in (tool, resource):
+        assert "Intro." in out
+        assert "## Primeira\n\nprimeira secao\n\n## Segunda" in out
+        assert "terceira secao" in out
+
+
+@respx.mock
+async def test_list_notes_prints_one_line_per_note(client: Client) -> None:
+    scroll_holding(*LONGA, *chunked("02 - Áreas/curta.md", "Curta", "# Curta\n\nx"))
+
+    out = text_of(await client.call_tool("list_notes", {}))
+
+    assert out.splitlines() == [
+        "- 02 - Áreas/curta.md — Curta",
+        "- 03 - Recursos/longa.md — Longa",
+    ]
 
 
 @respx.mock

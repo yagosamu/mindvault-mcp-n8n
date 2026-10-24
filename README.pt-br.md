@@ -61,7 +61,7 @@ flowchart LR
   A --> E[Editor-Chefe]
   E --> P{Classificador PARA}
   P --> V[(Vault Git<br/>markdown + Obsidian)]
-  V --> IX[Indexer<br/>sem chunking, 1 nota = 1 vetor]
+  V --> IX["Indexer<br/>1 vetor por seção ##<br/>nota de até 1500 caracteres fica inteira"]
   IX --> Q[(Qdrant<br/>1536 · cosseno)]
   Q --> M[Servidor MCP]
   M -.->|stdio| H[Claude Code]
